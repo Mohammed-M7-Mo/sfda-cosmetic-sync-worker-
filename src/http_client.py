@@ -1,11 +1,13 @@
 """
-Fault-tolerant HTTPX client with thread-safe rate limiting, session reset,
-randomized jitter, exponential backoff, and soft-block validation.
+Fault-tolerant HTTPX client with thread-safe rate limiting, shared WAF cooldown,
+automatic /ar/ -> /en/ fallback, session reset, randomized jitter, exponential backoff,
+and soft-block validation.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 import random
 import threading
 import time
@@ -28,18 +30,27 @@ class ResilientHttpClient:
     def __init__(
         self,
         *,
-        timeout_sec: float = 45.0,
+        timeout_sec: float = 50.0,
         max_retries: int = 5,
-        min_delay_sec: float = 0.45,
-        max_connections: int = 8,
+        min_delay_sec: float = 1.15,
+        max_connections: int = 4,
+        enable_en_fallback: bool | None = None,
     ) -> None:
         self.timeout_sec = timeout_sec
         self.max_retries = max_retries
         self.min_delay_sec = min_delay_sec
         self.max_connections = max_connections
+
+        if enable_en_fallback is None:
+            raw_fb = os.getenv("SFDA_ENABLE_EN_FALLBACK", "true").strip().lower()
+            self.enable_en_fallback = raw_fb in ("1", "true", "yes", "on")
+        else:
+            self.enable_en_fallback = enable_en_fallback
+
         self._rate_lock = threading.Lock()
         self._client_lock = threading.Lock()
         self._last_request_monotonic = 0.0
+        self._cooldown_until = 0.0
         self._client = self._build_client()
 
     def _build_client(self) -> httpx.Client:
@@ -55,7 +66,8 @@ class ResilientHttpClient:
             timeout=httpx.Timeout(self.timeout_sec, connect=20.0),
             limits=httpx.Limits(
                 max_connections=self.max_connections,
-                max_keepalive_connections=self.max_connections,
+                max_keepalive_connections=min(2, self.max_connections),
+                keepalive_expiry=15.0,
             ),
             follow_redirects=True,
         )
@@ -81,15 +93,31 @@ class ResilientHttpClient:
     def __exit__(self, *_: object) -> None:
         self.close()
 
+    def _trigger_cooldown(self, seconds: float) -> None:
+        with self._rate_lock:
+            target = time.monotonic() + seconds
+            if target > self._cooldown_until:
+                self._cooldown_until = target
+
     def _wait_rate_limit(self) -> None:
         with self._rate_lock:
             now = time.monotonic()
-            jitter = random.uniform(0.0, 0.25)
+            if now < self._cooldown_until:
+                time.sleep(self._cooldown_until - now)
+                now = time.monotonic()
+
+            jitter = random.uniform(0.20, 0.65)
             target_gap = self.min_delay_sec + jitter
             elapsed = now - self._last_request_monotonic
             if elapsed < target_gap:
                 time.sleep(target_gap - elapsed)
             self._last_request_monotonic = time.monotonic()
+
+    @staticmethod
+    def _to_english_url(url: str) -> str | None:
+        if "/ar/" in url:
+            return url.replace("/ar/", "/en/", 1)
+        return None
 
     def get_text(
         self,
@@ -99,18 +127,28 @@ class ResilientHttpClient:
         referer: str | None = None,
     ) -> str:
         """
-        Fetch a URL with rate limiting, exponential backoff, and optional HTML content
-        validation to defeat silent HTTP-200 soft blocks.
+        Fetch a URL with rate limiting, shared WAF cooldown, automatic /ar/ -> /en/
+        fallback on soft-blocks/disconnects, exponential backoff, and HTML validation.
         """
-        extra_headers = {"Referer": referer} if referer else None
+        en_url = self._to_english_url(url) if self.enable_en_fallback else None
         last_error: Exception | None = None
 
         for attempt in range(1, self.max_retries + 1):
+            # On attempt 2 and 4, try the /en/ mirror if /ar/ failed previously.
+            use_en = bool(en_url and attempt in (2, 4))
+            target_url = en_url if use_en and en_url else url
+
+            extra_headers: dict[str, str] = {}
+            if referer:
+                extra_headers["Referer"] = referer.replace("/ar/", "/en/", 1) if use_en else referer
+            if use_en:
+                extra_headers["Accept-Language"] = "en-US,en;q=0.9,ar-SA;q=0.7"
+
             self._wait_rate_limit()
             try:
                 with self._client_lock:
                     client = self._client
-                resp = client.get(url, headers=extra_headers)
+                resp = client.get(target_url, headers=extra_headers or None)
                 if resp.status_code in RETRYABLE_STATUS_CODES:
                     raise httpx.HTTPStatusError(
                         f"Retryable HTTP status {resp.status_code}",
@@ -122,8 +160,11 @@ class ResilientHttpClient:
                 html = resp.text
                 if validator is not None and not validator(html):
                     raise SoftBlockError(
-                        f"HTTP 200 received for {url} (len={len(html)}) but failed HTML integrity check."
+                        f"HTTP 200 received for {target_url} (len={len(html)}) but failed HTML integrity check."
                     )
+
+                if use_en:
+                    logger.info("English fallback (/en/) succeeded for %s", target_url)
                 return html
             except (httpx.TimeoutException, httpx.TransportError, httpx.HTTPStatusError, SoftBlockError) as exc:
                 last_error = exc
@@ -133,12 +174,15 @@ class ResilientHttpClient:
                     break
                 if attempt >= 2:
                     self.reset_session()
-                backoff = min(60.0, (2.0 ** attempt) + random.uniform(0.3, 1.8))
+
+                # Apply a brief shared cooldown so WAF rate-limit window can clear
+                self._trigger_cooldown(random.uniform(2.5, 4.5))
+                backoff = min(60.0, (2.0 ** attempt) + random.uniform(0.5, 2.0))
                 logger.warning(
                     "Attempt %d/%d failed for %s (%s). Backing off %.1fs...",
                     attempt,
                     self.max_retries,
-                    url,
+                    target_url,
                     exc,
                     backoff,
                 )
