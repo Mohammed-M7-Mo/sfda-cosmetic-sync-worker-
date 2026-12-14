@@ -71,7 +71,7 @@ jobs:
           SFDA_HTTP_TIMEOUT_SEC: "50"
           SFDA_MAX_RETRIES: "5"
           SFDA_BATCH_SIZE: "100"
-          SFDA_ENABLE_ENRICHMENT: "true"
+          SFDA_ENABLE_ENRICHMENT: "false"
           SFDA_ENABLE_EN_FALLBACK: "true"
         run: |
           ARGS=""
