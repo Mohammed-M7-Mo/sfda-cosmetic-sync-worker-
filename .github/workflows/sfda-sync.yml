@@ -3,7 +3,7 @@ name: SFDA Cosmetic Mirror Sync
 on:
 #  schedule:
     # تشغيل يومي تلقائي الساعة 03:00 UTC (06:00 صباحاً بتوقيت الرياض)
- # - cron: "17 6 * * *"  
+#  - cron: "17 6 * * *"
   workflow_dispatch:
     inputs:
       lists_scope:
@@ -66,12 +66,13 @@ jobs:
           WP_SFDA_API_KEY: ${{ secrets.WP_SFDA_API_KEY }}
           WP_SFDA_HMAC_SECRET: ${{ secrets.WP_SFDA_HMAC_SECRET }}
           SFDA_LISTS_SCOPE: ${{ github.event.inputs.lists_scope || 'all' }}
-          SFDA_REQUEST_DELAY_SEC: "0.60"
-          SFDA_DETAIL_CONCURRENCY: "2"
-          SFDA_HTTP_TIMEOUT_SEC: "45"
+          SFDA_REQUEST_DELAY_SEC: "1.15"
+          SFDA_DETAIL_CONCURRENCY: "1"
+          SFDA_HTTP_TIMEOUT_SEC: "50"
           SFDA_MAX_RETRIES: "5"
           SFDA_BATCH_SIZE: "100"
           SFDA_ENABLE_ENRICHMENT: "true"
+          SFDA_ENABLE_EN_FALLBACK: "true"
         run: |
           ARGS=""
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
