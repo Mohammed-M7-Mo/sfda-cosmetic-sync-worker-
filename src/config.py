@@ -81,6 +81,7 @@ class WorkerConfig:
     max_retries: int
     batch_size: int
     enable_enrichment: bool
+    enable_en_fallback: bool
     checkpoint_ttl_hours: int
     state_dir: Path
     trigger_source: str
@@ -139,12 +140,13 @@ class WorkerConfig:
             wp_api_key=wp_key,
             wp_hmac_secret=wp_secret,
             lists_scope=resolved_scope,
-            request_delay_sec=max(0.1, float(os.getenv("SFDA_REQUEST_DELAY_SEC", "0.45"))),
-            detail_concurrency=max(1, min(6, int(os.getenv("SFDA_DETAIL_CONCURRENCY", "3")))),
-            http_timeout_sec=max(10.0, float(os.getenv("SFDA_HTTP_TIMEOUT_SEC", "45"))),
+            request_delay_sec=max(0.2, float(os.getenv("SFDA_REQUEST_DELAY_SEC", "1.15"))),
+            detail_concurrency=max(1, min(6, int(os.getenv("SFDA_DETAIL_CONCURRENCY", "1")))),
+            http_timeout_sec=max(10.0, float(os.getenv("SFDA_HTTP_TIMEOUT_SEC", "50"))),
             max_retries=max(1, min(10, int(os.getenv("SFDA_MAX_RETRIES", "5")))),
             batch_size=max(10, min(250, int(os.getenv("SFDA_BATCH_SIZE", "100")))),
             enable_enrichment=_parse_bool(os.getenv("SFDA_ENABLE_ENRICHMENT"), default=True),
+            enable_en_fallback=_parse_bool(os.getenv("SFDA_ENABLE_EN_FALLBACK"), default=True),
             checkpoint_ttl_hours=max(1, int(os.getenv("SFDA_CHECKPOINT_TTL_HOURS", "36"))),
             state_dir=Path(os.getenv("SFDA_STATE_DIR", "state")).resolve(),
             trigger_source=detected_trigger,
